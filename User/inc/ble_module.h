@@ -42,31 +42,36 @@ enum{
 	MACHINE_DOWN_SHAKE,
 	MACHINE_UP_VOL,
 	MACHINE_DOWN_VOL,
-	MACHINE_LUMBAR
+	MACHINE_LUMBAR,
+	MACHINE_AUDIO,
+	MACHINE_LIGHT,
+	MACHINE_SETTING,
+	MACHINE_BT,
+	MACHINE_BT_STATUS = 0x16
 };
 /*******************************************************
  *                  Type Definitions
  *******************************************************/
 typedef struct{
 	uint16_t machine_cmd;
-	uint16_t cmd[5];
+	uint16_t cmd[6];
 }BLE_RECEIVE_DATA_type;
 
 typedef union
 {
 	BLE_RECEIVE_DATA_type cmd_data;
-	uint8_t data[12];
+	uint8_t data[14];
 }BLE_RECEIVE_BUF_type;
 
 typedef struct{
 	uint16_t machine_cmd;
-	uint16_t data[5];
+	uint16_t data[6];
 }BLE_SEND_DATA_type;
 
 typedef union
 {
 	BLE_SEND_DATA_type cmd_data;
-	uint8_t data[12];
+	uint8_t data[14];
 }BLE_SEND_BUF_type;
 typedef struct{
 	uint16_t lenth;
@@ -88,6 +93,10 @@ extern TimerHandle_t xTimer_UsartTimeout;
  *******************************************************/
 void ble_control_Task(void* parameter);
 void UsartTimeoutCallback(TimerHandle_t xTimer);
+void MachineAudioHandle(const uint8_t *data, uint8_t from_isr);
+void MachineLightHandle(const uint8_t *data, uint8_t from_isr);
+void MachineSettingHandle(const uint8_t *data, uint8_t data_len);
+void MachineBtHandle(const uint8_t *data, uint8_t from_isr);
 
 #ifdef __cplusplus
 }

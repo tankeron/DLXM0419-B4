@@ -3,16 +3,21 @@
 #define SOUND_TX_BUF_LEN 10
 #define SOUND_RX_BUF_LEN 10
 uint8_t Sound_tx_buf[SOUND_TX_BUF_LEN] = {0};
-uint8_t Sound_rx_buf[SOUND_RX_BUF_LEN] = {0};
-uint8_t sound_rx_count = 0;
+volatile uint8_t Sound_rx_buf[SOUND_RX_BUF_LEN] = {0};
+volatile uint8_t sound_rx_count = 0;
 uint8_t sound_tx_id = 0;
 QueueHandle_t Sound_Box_CMD_Queue = NULL;
 QueueHandle_t Sound_Box_Reply_Queue = NULL;
+QueueHandle_t Sound_Box_Status_Queue = NULL;
 TimerHandle_t xTimer_UsartSoundTimeout = NULL;
 uint8_t EQ_mode = 0x01;
 uint8_t sound_high_pitch = 50;
 uint8_t sound_low_pitch = 50;
 uint8_t vibrate_level = 0;
+uint8_t sound_volume = 0;
+uint8_t sound_power_state = 0x01;
+uint8_t sound_play_state = 0;
+uint8_t sound_bt_state = 0;
 uint8_t sound_state = 0x01;
 uint8_t sound_EQ = 0;
 
@@ -117,7 +122,7 @@ void Sound_Box_Config_Task(void *parameter)
 {
     vTaskDelay(10000);
     Sound_CMD_Typedef Sound_CMD;
-    Sound_CMD.msg_fun = 0x05;
+    Sound_CMD.msg_fun = SOUND_RAW_CMD(SOUND_FUN_VIBRATE);
     Sound_CMD.msg_data = 0;
     xQueueSend(Sound_Box_CMD_Queue, &Sound_CMD, 0);
 
@@ -129,7 +134,7 @@ uint8_t wait_reply_cmd = 0x00;
 FlagStatus sound_flag = RESET;
 void Sound_Box_Task(void *parameter)
 {
-    uint8_t i,j,CMD;
+    uint8_t i,j;
     Sound_CMD_Typedef Sound_CMD;
     Sound_CMD_Typedef Sound_Reply;
 	
@@ -139,102 +144,104 @@ void Sound_Box_Task(void *parameter)
     USART1_init();
     while (1)
     {
-        if (xQueueReceive(Sound_Box_CMD_Queue, &CMD, portMAX_DELAY) == pdTRUE)
+        if (xQueueReceive(Sound_Box_CMD_Queue, &Sound_CMD, portMAX_DELAY) == pdTRUE)
         {
             if(sound_flag == RESET)
             {
-                if(CMD == CMD_TREBLE_UP)
+                if((Sound_CMD.msg_fun & SOUND_RAW_CMD_FLAG) != 0)
                 {
-                    if(sound_high_pitch < 100) sound_high_pitch += 5;
-                    Sound_CMD.msg_fun = 0x02;
-                    Sound_CMD.msg_data = sound_high_pitch;
+                    Sound_CMD.msg_fun = SOUND_RAW_CMD_VALUE(Sound_CMD.msg_fun);
                 }
+                else
+                {
+                    switch(Sound_CMD.msg_fun)
+                    {
+                        case CMD_TREBLE_UP:
+                            if(sound_high_pitch < 100) sound_high_pitch += 5;
+                            Sound_CMD.msg_fun = SOUND_FUN_TREBLE;
+                            Sound_CMD.msg_data = sound_high_pitch;
+                        break;
 
-                if(CMD == CMD_TREBLE_DOWN)
-                {
-                    if(sound_high_pitch > 0) sound_high_pitch -= 5;
-                    Sound_CMD.msg_fun = 0x02;
-                    Sound_CMD.msg_data = sound_high_pitch;
-                }
+                        case CMD_TREBLE_DOWN:
+                            if(sound_high_pitch > 0) sound_high_pitch -= 5;
+                            Sound_CMD.msg_fun = SOUND_FUN_TREBLE;
+                            Sound_CMD.msg_data = sound_high_pitch;
+                        break;
 
-                if(CMD == CMD_BASS_UP)
-                {
-                    if(sound_low_pitch < 100) sound_low_pitch += 5;
-                    Sound_CMD.msg_fun = 0x03;
-                    Sound_CMD.msg_data = sound_low_pitch;
-                }
+                        case CMD_BASS_UP:
+                            if(sound_low_pitch < 100) sound_low_pitch += 5;
+                            Sound_CMD.msg_fun = SOUND_FUN_BASS;
+                            Sound_CMD.msg_data = sound_low_pitch;
+                        break;
 
-                if(CMD == CMD_BASS_DOWN)
-                {
-                    if(sound_low_pitch > 0) sound_low_pitch -= 5;
-                    Sound_CMD.msg_fun = 0x03;
-                    Sound_CMD.msg_data = sound_low_pitch;
-                }
+                        case CMD_BASS_DOWN:
+                            if(sound_low_pitch > 0) sound_low_pitch -= 5;
+                            Sound_CMD.msg_fun = SOUND_FUN_BASS;
+                            Sound_CMD.msg_data = sound_low_pitch;
+                        break;
 
-                if(CMD == CMD_VOLUME_UP)
-                {
-                    Sound_CMD.msg_fun = 0x09; 
-                    Sound_CMD.msg_data = 0x01;
-                }
+                        case CMD_VOLUME_UP:
+                            Sound_CMD.msg_fun = SOUND_FUN_VOLUME_UP;
+                            Sound_CMD.msg_data = 0x01;
+                        break;
 
-                if(CMD == CMD_VOLUME_DOWN)
-                {
-                    Sound_CMD.msg_fun = 0x0a; 
-                    Sound_CMD.msg_data = 0x01;
-                }
+                        case CMD_VOLUME_DOWN:
+                            Sound_CMD.msg_fun = SOUND_FUN_VOLUME_DOWN;
+                            Sound_CMD.msg_data = 0x01;
+                        break;
 
-                if(CMD == CMD_VIBRATE_UP)
-                {
-                    if(vibrate_level < 75) 
-					{
-						vibrate_level += 25;
-					}
-					else
-					{
-						vibrate_level = 100;
-					}
-                    Sound_CMD.msg_fun = 0x05;
-                    Sound_CMD.msg_data = vibrate_level;
-                }
+                        case CMD_VIBRATE_UP:
+                            if(vibrate_level < 75)
+                            {
+                                vibrate_level += 25;
+                            }
+                            else
+                            {
+                                vibrate_level = 100;
+                            }
+                            Sound_CMD.msg_fun = SOUND_FUN_VIBRATE;
+                            Sound_CMD.msg_data = vibrate_level;
+                        break;
 
-                if(CMD == CMD_VIBRATE_DOWN)
-                {
-                    if(vibrate_level > 25) 
-					{
-						vibrate_level -= 25;
-					}
-					else
-					{
-						vibrate_level = 0;
-					}
-                    Sound_CMD.msg_fun = 0x05;
-                    Sound_CMD.msg_data = vibrate_level;
-                }
+                        case CMD_VIBRATE_DOWN:
+                            if(vibrate_level > 25)
+                            {
+                                vibrate_level -= 25;
+                            }
+                            else
+                            {
+                                vibrate_level = 0;
+                            }
+                            Sound_CMD.msg_fun = SOUND_FUN_VIBRATE;
+                            Sound_CMD.msg_data = vibrate_level;
+                        break;
 
-                if(CMD == CMD_BLE_DISABLE)
-                {
-                    Sound_CMD.msg_fun = 0x0B;
-                    Sound_CMD.msg_data = 0X01;
-                }
-				
-				if(CMD == CMD_PLAY_STOP)
-                {
-                    Sound_CMD.msg_fun = 0x06;
-                    Sound_CMD.msg_data = 0X01;
-                }
+                        case CMD_BLE_DISABLE:
+                            Sound_CMD.msg_fun = SOUND_FUN_BLE_DISABLE;
+                            Sound_CMD.msg_data = 0x01;
+                        break;
 
-                if(CMD == CMD_AURACAST_ON_OFF && auracast_Flag == DISABLE)
-                {
-                    Sound_CMD.msg_fun = 0x0D;
-                    Sound_CMD.msg_data = 0X01;
-                }
+                        case CMD_PLAY_STOP:
+                            Sound_CMD.msg_fun = SOUND_FUN_PLAY_PAUSE;
+                            Sound_CMD.msg_data = 0x01;
+                        break;
 
-                if(CMD == CMD_AURACAST_ON_OFF && auracast_Flag == ENABLE)
-                {
-                    Sound_CMD.msg_fun = 0x0E;
-                    Sound_CMD.msg_data = 0X01;
-                }
+                        case CMD_AURACAST_ON_OFF:
+                            if(auracast_Flag == DISABLE)
+                            {
+                                Sound_CMD.msg_fun = 0x0D;
+                            }
+                            else
+                            {
+                                Sound_CMD.msg_fun = 0x0E;
+                            }
+                            Sound_CMD.msg_data = 0x01;
+                        break;
 
+                        default:
+                        break;
+                    }
+                }
                 vTaskDelay(160);
                 j = 0;
                 Sound_tx_buf[j++] = 0x55;
@@ -247,9 +254,9 @@ void Sound_Box_Task(void *parameter)
                 Sound_tx_buf[j] = sound_check_sum(Sound_tx_buf,j);
                 USART1_dma_send(Sound_tx_buf,++j);
                 wait_reply_flag = SET;
-                if(Sound_CMD.msg_fun == 0x09 || Sound_CMD.msg_fun == 0x0a)
+                if(Sound_CMD.msg_fun == SOUND_FUN_VOLUME_UP || Sound_CMD.msg_fun == SOUND_FUN_VOLUME_DOWN)
                 {
-                    wait_reply_cmd = 0xff;
+                    wait_reply_cmd = SOUND_NOTIFY_CODE;
                 }
                 else
                 {
@@ -323,35 +330,95 @@ void USART1_IRQHandler(void)
         xTimerResetFromISR(xTimer_UsartSoundTimeout, 0);
         USART_Interrupt_Status_Clear(USART1, USART_INT_RXDNE);
     }
+	/* Determine if an error flag still exists and clear the error flag */
+    if ((USART_Flag_Status_Get(USART1, USART_FLAG_OREF) != RESET)  || \
+        (USART_Flag_Status_Get(USART1, USART_FLAG_NEF) != RESET)  || \
+        (USART_Flag_Status_Get(USART1, USART_FLAG_PEF) != RESET)  || \
+        (USART_Flag_Status_Get(USART1, USART_FLAG_FEF) != RESET))
+    {
+        /*Read the sts register first,and the read the DAT register to clear the all error flag*/
+        (void)USART1->STS;
+        (void)USART1->DAT;
+        /* Under normal circumstances, all error flags will be cleared when the upper data is read and will not be executed here; 
+           users can add their own processing according to the actual scenario. */
+    }
 }
-FlagStatus power_on_flag = RESET;
 void UsartSoundTimeoutCallback(TimerHandle_t xTimer)
 {
-    uint8_t check;
+    uint8_t sound_rx_frame[SOUND_RX_BUF_LEN];
+    uint8_t sound_rx_len;
+    uint8_t is_volume_notify;
+    uint8_t is_play_notify;
+    uint8_t is_bt_notify;
+    uint8_t i;
     Sound_CMD_Typedef Sound_Reply;
-    if(sound_rx_count > 4)
+
+    /* Snapshot the ISR-owned receive buffer before parsing the frame. */
+    taskENTER_CRITICAL();
+    sound_rx_len = sound_rx_count;
+    for(i = 0; i < sound_rx_len; i++)
     {
-        if(Sound_rx_buf[0] == 0x55 && Sound_rx_buf[1] == 0xaa)
+        sound_rx_frame[i] = Sound_rx_buf[i];
+    }
+    sound_rx_count = 0;
+    taskEXIT_CRITICAL();
+
+    if(sound_rx_len > 4)
+    {
+        if(sound_rx_frame[0] == 0x55 && sound_rx_frame[1] == 0xaa && sound_rx_frame[2] == sound_rx_len)
         {
-            if(Sound_rx_buf[sound_rx_count-1] == sound_check_sum(Sound_rx_buf,sound_rx_count-1))
+            if(sound_rx_frame[sound_rx_len-1] == sound_check_sum(sound_rx_frame,sound_rx_len-1))
             {
-                if(wait_reply_flag == SET && Sound_rx_buf[3] == wait_reply_cmd)
+                is_volume_notify = (sound_rx_len == SOUND_NOTIFY_LEN &&
+                                    sound_rx_frame[3] == SOUND_NOTIFY_CODE &&
+                                    sound_rx_frame[4] == SOUND_NOTIFY_VOLUME);
+                is_play_notify = (sound_rx_len == SOUND_NOTIFY_LEN &&
+                                  sound_rx_frame[3] == SOUND_NOTIFY_CODE &&
+                                  sound_rx_frame[4] == SOUND_NOTIFY_PLAY_STATE);
+                is_bt_notify = (sound_rx_len == SOUND_NOTIFY_LEN &&
+                                sound_rx_frame[3] == SOUND_NOTIFY_CODE &&
+                                sound_rx_frame[4] == SOUND_NOTIFY_BT_STATE);
+
+                if(wait_reply_flag == SET)
                 {
-                    Sound_Reply.msg_fun = 0;
-                    Sound_Reply.msg_data = Sound_rx_buf[3];
-                    xQueueSend( Sound_Box_Reply_Queue, &Sound_Reply, NULL);
+                    if((wait_reply_cmd == SOUND_NOTIFY_CODE && is_volume_notify) ||
+                       (wait_reply_cmd != SOUND_NOTIFY_CODE && sound_rx_frame[3] == wait_reply_cmd))
+                    {
+                        Sound_Reply.msg_fun = 0;
+                        Sound_Reply.msg_data = sound_rx_frame[3];
+                        xQueueSend(Sound_Box_Reply_Queue, &Sound_Reply, NULL);
+                    }
                 }
 
-                if(Sound_rx_buf[3] == 0xff && Sound_rx_buf[4] == 0x02 && power_on_flag == RESET)
+                if(is_volume_notify || is_play_notify || is_bt_notify)
                 {
-                    power_on_flag = SET;
-                    Sound_CMD_Typedef Sound_CMD;
-                    Sound_CMD.msg_fun = 0x05;
-                    Sound_CMD.msg_data = 0;
-                    xQueueSend(Sound_Box_CMD_Queue, &Sound_CMD, 0);
+                    Sound_Box_Status_Typedef sound_status;
+
+                    sound_power_state = 0x01;
+                    if(is_volume_notify)
+                    {
+                        sound_volume = sound_rx_frame[5];
+                        if(sound_volume > 16)
+                        {
+                            sound_volume = 16;
+                        }
+                    }
+                    else if(is_play_notify)
+                    {
+                        sound_play_state = sound_rx_frame[5];
+                    }
+                    else
+                    {
+                        sound_bt_state = sound_rx_frame[5];
+                    }
+
+                    sound_status.power_state = sound_power_state;
+                    sound_status.volume = sound_volume;
+                    sound_status.bt_state = sound_bt_state;
+                    sound_status.play_state = sound_play_state;
+                    xQueueSend(Sound_Box_Status_Queue, &sound_status, 0);
                 }
             }
         }
     }
-    sound_rx_count = 0;
 }

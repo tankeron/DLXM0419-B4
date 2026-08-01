@@ -1,10 +1,6 @@
 #include "motor_hall.h"
 
 #if ENABLE_HALL
-#if NORMAL_MOTOR_NUM > MAX_MOTOR_NUM
-#error "NORMAL_MOTOR_NUM must not exceed MAX_MOTOR_NUM"
-#endif
-
 
 motor_port_t motor_port[MAX_MOTOR_NUM] = {
     {GPIOB,GPIO_PIN_10,GPIOB,GPIO_PIN_2,    GPIOA,GPIO_PIN_8,GPIOA,GPIO_PIN_9},
@@ -17,11 +13,12 @@ motor_port_t motor_port[MAX_MOTOR_NUM] = {
 
 #if !ENABLE_HALL
 uint16_t ADCConvertedValue[MAX_MOTOR_NUM] = {0};
-#define ADC_LEN     ADC_REGULAR_LEN_3
+#define ADC_LEN     ADC_REGULAR_LEN_4
 motor_port_t motor_port[MAX_MOTOR_NUM] ={
-	{GPIOA,GPIO_PIN_10,GPIOA,GPIO_PIN_11,GPIOB,GPIO_PIN_12,ADC_Channel_14_PB12},
-    {GPIOA,GPIO_PIN_9,GPIOA,GPIO_PIN_8,GPIOB,GPIO_PIN_13,ADC_Channel_15_PB13},
-	{GPIOA,GPIO_PIN_12,GPIOB,GPIO_PIN_1,GPIOA,GPIO_PIN_0,ADC_Channel_01_PA0}
+	{GPIOA,GPIO_PIN_11,GPIOA,GPIO_PIN_10,GPIOB,GPIO_PIN_12,ADC_Channel_14_PB12},
+    {GPIOA,GPIO_PIN_8,GPIOA,GPIO_PIN_9,GPIOB,GPIO_PIN_13,ADC_Channel_15_PB13},
+	{GPIOB,GPIO_PIN_1,GPIOA,GPIO_PIN_12,GPIOA,GPIO_PIN_0,ADC_Channel_01_PA0},
+	{GPIOB,GPIO_PIN_5,GPIOB,GPIO_PIN_4,GPIOA,GPIO_PIN_1,ADC_Channel_02_PA1}
 };
 #endif
 
@@ -388,7 +385,7 @@ void Motor_Task(void* parameter)
         /* code */
         if (xQueueReceive(motor_queue, &motor_cmd, 2) == pdTRUE)
         {
-			for(uint8_t j = 0;j<NORMAL_MOTOR_NUM;j++)
+			for(uint8_t j = 0;j<MAX_MOTOR_NUM;j++)
 			{
 				if(motor_cmd[j] == stop)
 				{

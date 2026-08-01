@@ -10,6 +10,7 @@ TimerHandle_t xTimer_RGBTimeout = NULL;
 QueueHandle_t RGB_SPI_Send_Queue = NULL;
 QueueHandle_t RGB_Cmd_Queue;
 QueueHandle_t lvdong_Queue;
+rgb_sys_t rgb_sys_slave;
 
 void spi_gpio_init(void)
 {
@@ -206,7 +207,6 @@ uint8_t rgb_color[MAX_NUM][4] = {
 };
 void bsp_spi_Task(void *parameter)
 {
-    rgb_sys_t rgb_sys_slave;
 	rgb_sys_t rgb_sys_last;
     BaseType_t xReturn = pdTRUE;
     uint8_t tx_cnt = 0;
@@ -216,6 +216,9 @@ void bsp_spi_Task(void *parameter)
     rgb_sys_slave.lvdong_en = 0;
     rgb_sys_slave.light_level = 100;
     rgb_sys_slave.rgb_mode = RGB_OFF_MODE;
+    rgb_sys_slave.rgb_state = 0x01;
+    rgb_sys_slave.led_state = 0;
+    rgb_sys_slave.effect_mode = 0;
     rgb_sys_slave.rgb.color.r = 255;
     rgb_sys_slave.rgb.color.g = 0;
     rgb_sys_slave.rgb.color.b = 0;
@@ -243,7 +246,7 @@ void bsp_spi_Task(void *parameter)
             spi_tx_buf[2] = rgb_sys_slave.rgb.color.g;
             spi_tx_buf[3] = rgb_sys_slave.rgb.color.b;
             spi_tx_buf[4] = rgb_sys_slave.light_level;
-            spi_tx_buf[5] = lvd_en;
+            spi_tx_buf[5] = rgb_sys_slave.lvdong_en;
             spi_tx_buf[6] = rgb_sys_slave.led_state;
             spi_tx_buf[7] = rgb_sys_slave.msg_state;
             spi_tx_buf[8] = checksum_8(spi_tx_buf, 8);

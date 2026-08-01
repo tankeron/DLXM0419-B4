@@ -54,6 +54,10 @@ extern "C" {
 #define RGB_ONE_COLOR_MODE      0X01
 #define RGB_GRADUAL_MODE        0X02
 #define RGB_RAINBOW_MODE        0X03
+#define RGB_STAR_MODE           0X04
+#define RGB_BREATH_MODE         0X05
+#define RGB_RAINBOW_STAR_MODE   0X06
+#define RGB_RAINBOW_BREATH_MODE 0X07
 
 #define SPI_SEND_EVENT  (0x01 << 0)//设置事件掩码的位0
 
@@ -87,6 +91,7 @@ typedef struct
     uint8_t light_level;
     uint8_t rgb_state;
     uint8_t led_state; 
+    uint8_t effect_mode;
     rgb_t rgb;
 }rgb_sys_t;
 

@@ -13,8 +13,6 @@
 #include "ble_module.h"
 #include "motor_hall.h"
 #include "fan_heat_massage.h"
-#include "sound_box.h"
-#include "bsp_spi.h"
 #include "remote_control.h"
 #include <string.h>
 /*******************************************************
@@ -131,7 +129,120 @@ uint8_t check_sum(uint8_t *data, uint8_t size)
     return sum;
 }
 
-uint8_t ble_rx_count = 0;
+static uint8_t machine_setting_timer = 0;
+static uint8_t machine_setting_show_mode = 0;
+static uint8_t machine_setting_power = 0;
+
+static uint8_t limit_percent(uint8_t value)
+{
+    return (value > 100) ? 100 : value;
+}
+
+static uint8_t Master485_StateReady(void)
+{
+    if(g_master485_state.valid == 0)
+    {
+        Master485_QueueCommand(REMOTE485_CMD_STATUS_QUERY, 0, 0);
+        return 0;
+    }
+    return 1;
+}
+
+static void Master485_QueueAudio(uint8_t operation, uint8_t value)
+{
+    Master485_QueueCommand(REMOTE485_CMD_AUDIO_CONTROL, operation, value);
+}
+
+static void Master485_QueueLight(uint8_t operation, uint8_t value)
+{
+    Master485_QueueCommand(REMOTE485_CMD_LIGHT_CONTROL, operation, value);
+}
+
+void MachineAudioHandle(const uint8_t *data, uint8_t from_isr)
+{
+    uint8_t value;
+
+    (void)from_isr;
+    if(data[0] != 0)
+    {
+        Master485_QueueAudio(REMOTE485_AUDIO_EQ_SET, data[0]);
+    }
+
+    value = limit_percent(data[1]);
+    Master485_QueueAudio(REMOTE485_AUDIO_TREBLE_SET, value);
+
+    value = limit_percent(data[2]);
+    Master485_QueueAudio(REMOTE485_AUDIO_BASS_SET, value);
+
+    value = limit_percent(data[5]);
+    Master485_QueueAudio(REMOTE485_AUDIO_VIBRATE_SET, value);
+}
+
+void MachineLightHandle(const uint8_t *data, uint8_t from_isr)
+{
+    (void)from_isr;
+    Master485_QueueLight(REMOTE485_LIGHT_POWER_SET, (data[0] == 0) ? 0 : 1);
+    if(data[0] != 0)
+    {
+        Master485_QueueLight(REMOTE485_LIGHT_BRIGHTNESS_SET, limit_percent(data[1]));
+        Master485_QueueLight(REMOTE485_LIGHT_COLOR_SET, data[3]);
+        Master485_QueueLight(REMOTE485_LIGHT_MODE_SET, data[4]);
+    }
+}
+void MachineSettingHandle(const uint8_t *data, uint8_t data_len)
+{
+    machine_setting_timer = data[0];
+    machine_setting_show_mode = data[1];
+    if(data_len > 2)
+    {
+        machine_setting_power = data[2];
+    }
+    else
+    {
+        machine_setting_power = 0;
+    }
+}
+
+void MachineBtHandle(const uint8_t *data, uint8_t from_isr)
+{
+    (void)from_isr;
+    switch(data[1])
+    {
+        case 0x01:
+            Master485_QueueAudio(REMOTE485_AUDIO_VOLUME_UP, 0);
+        break;
+        case 0x02:
+            Master485_QueueAudio(REMOTE485_AUDIO_VOLUME_DOWN, 0);
+        break;
+        default:
+        break;
+    }
+
+    if(data[2] == 0x01)
+    {
+        Master485_QueueAudio(REMOTE485_AUDIO_BLE_DISABLE, 0);
+    }
+
+    switch(data[3])
+    {
+        case 0x01:
+            Master485_QueueAudio(REMOTE485_AUDIO_PLAY_PAUSE, 0);
+        break;
+        case 0x02:
+            Master485_QueueAudio(REMOTE485_AUDIO_PREVIOUS, 0);
+        break;
+        case 0x03:
+            Master485_QueueAudio(REMOTE485_AUDIO_NEXT, 0);
+        break;
+        case 0x04:
+            Master485_QueueAudio(REMOTE485_AUDIO_SHOW, 0);
+        break;
+        default:
+        break;
+    }
+}
+volatile uint8_t ble_rx_count = 0;
+static volatile uint8_t ble_rx_overflow = 0;
 void UART4_IRQHandler(void)//主蓝牙芯片
 {
     uint8_t rx_data;
@@ -140,9 +251,14 @@ void UART4_IRQHandler(void)//主蓝牙芯片
 
     if (USART_Interrupt_Status_Get(UART4, USART_INT_RXDNE) == SET)
     {
-        if(ble_rx_count<BLE_MAX_BUF_LEN)
+        rx_data = USART_Data_Receive(UART4);
+        if(ble_rx_count < BLE_MAX_BUF_LEN)
         {
-            ble_rx_buf[ble_rx_count++] = USART_Data_Receive(UART4);   //接收数据字节
+            ble_rx_buf[ble_rx_count++] = rx_data;
+        }
+        else
+        {
+            ble_rx_overflow = 1;
         }
         xTimerResetFromISR(xTimer_UsartTimeout, 0);
         USART_Interrupt_Status_Clear(UART4, USART_INT_RXDNE);
@@ -165,39 +281,64 @@ void UART4_IRQHandler(void)//主蓝牙芯片
         status = USART_Interrupt_Status_Get(UART4,USART_INT_IDLEF);
         rx_data = USART_Data_Receive(UART4);
     }
+	/* Determine if an error flag still exists and clear the error flag */
+    if ((USART_Flag_Status_Get(UART4, USART_FLAG_OREF) != RESET)  || \
+        (USART_Flag_Status_Get(UART4, USART_FLAG_NEF) != RESET)  || \
+        (USART_Flag_Status_Get(UART4, USART_FLAG_PEF) != RESET)  || \
+        (USART_Flag_Status_Get(UART4, USART_FLAG_FEF) != RESET))
+    {
+        /*Read the sts register first,and the read the DAT register to clear the all error flag*/
+        (void)UART4->STS;
+        (void)UART4->DAT;
+        /* Under normal circumstances, all error flags will be cleared when the upper data is read and will not be executed here; 
+           users can add their own processing according to the actual scenario. */
+    }
 }
 
-void UsartTimeoutCallback(TimerHandle_t xTimer)//仓体蓝牙芯片发过来的数据
+void UsartTimeoutCallback(TimerHandle_t xTimer)
 {
+    uint8_t ble_rx_frame[BLE_MAX_BUF_LEN];
+    uint8_t ble_rx_len;
+    uint8_t ble_rx_frame_overflow;
     uint8_t check;
-    if(ble_rx_count > 4)
+    uint8_t i;
+
+    taskENTER_CRITICAL();
+    ble_rx_len = ble_rx_count;
+    ble_rx_frame_overflow = ble_rx_overflow;
+    for(i = 0; i < ble_rx_len; i++)
     {
-        check =  check_sum(ble_rx_buf,ble_rx_count-1);
-        if(ble_rx_buf[0] == 0x55 && ble_rx_buf[1] == 0xaa)
-        {
-            if(ble_rx_buf[ble_rx_count-1] == check)
-            {
-                xQueueSend(ble_rx_queue, &ble_rx_buf, NULL);
-            }
-        }
+        ble_rx_frame[i] = ble_rx_buf[i];
     }
     ble_rx_count = 0;
-}
+    ble_rx_overflow = 0;
+    taskEXIT_CRITICAL();
 
+    if(ble_rx_frame_overflow != 0 || ble_rx_len <= 4)
+    {
+        return;
+    }
+
+    check = check_sum(ble_rx_frame, ble_rx_len - 1);
+    if(ble_rx_frame[0] == 0x55 && ble_rx_frame[1] == 0xaa &&
+       ble_rx_frame[ble_rx_len - 1] == check)
+    {
+        xQueueSend(ble_rx_queue, ble_rx_frame, NULL);
+    }
+}
 
 void ble_control_Task(void* parameter)
 {
-	uint8_t CMD;
-	uint8_t rgb_d = 0;
+
 	uint32_t find_data = 0;
-	uint16_t motor_cmd_t[MAX_MOTOR_NUM] = {0};
+	uint16_t motor_cmd_t[MAX_MOTOR_NUM];
 	uint8_t machine_mac[6];
     uint8_t ble_rx_buf[BLE_MAX_BUF_LEN] = {0};
     uint8_t ble_tx_count = 0;
 	Fan_Heat_Massage_Typedef notfiy_Fan_Heat_Massage_Data1;
 	Fan_Heat_Massage_Typedef set_fan_heat_massage_temp;
+    uint8_t master_state_changed;
     uint8_t reset_flag = 0;
-    uint8_t light_data = 0;
     BLE_UART_DMA_Init();
     BLE_USART_init();
     while (1)
@@ -225,18 +366,20 @@ void ble_control_Task(void* parameter)
 					ble_tx_buf[ble_tx_count++] = 0x55;
 					ble_tx_buf[ble_tx_count++] = 0xAA;
 					ble_tx_buf[ble_tx_count++] = MACHINE_READ_LOCATION;
-					ble_tx_buf[ble_tx_count++] = 11;
+					ble_tx_buf[ble_tx_count++] = 13;
 					ble_tx_buf[ble_tx_count++] = motor[0].cur_step>>8;
 					ble_tx_buf[ble_tx_count++] = motor[0].cur_step&0x00ff;
 					ble_tx_buf[ble_tx_count++] = motor[1].cur_step>>8;
 					ble_tx_buf[ble_tx_count++] = motor[1].cur_step&0x00ff;
 					ble_tx_buf[ble_tx_count++] = motor[2].cur_step>>8;
 					ble_tx_buf[ble_tx_count++] = motor[2].cur_step&0x00ff;
+					ble_tx_buf[ble_tx_count++] = motor[3].cur_step>>8;
+					ble_tx_buf[ble_tx_count++] = motor[3].cur_step&0x00ff;
 					ble_tx_buf[ble_tx_count] = check_sum(ble_tx_buf,ble_tx_count);
 					BLE_dma_send(ble_tx_buf,++ble_tx_count);
 				break;
 				case MACHINE_MOTO:
-					if(ble_rx_buf[3] == 11)
+					if(ble_rx_buf[3] == 0X0D)
 					{
 						motor_cmd_t[0] = 	ble_rx_buf[4];
 						motor_cmd_t[0] = 	motor_cmd_t[0]<<8;
@@ -247,19 +390,9 @@ void ble_control_Task(void* parameter)
 						motor_cmd_t[2] = 	ble_rx_buf[8];
 						motor_cmd_t[2] = 	motor_cmd_t[2]<<8;
 						motor_cmd_t[2] |= 	ble_rx_buf[9];
-
-						if ((motor_cmd_t[0] == pull) &&
-							(motor_cmd_t[1] == pull) &&
-							(motor_cmd_t[2] == pull))
-						{
-							Massage_Motor_Set_All_Retract(1U);
-						}
-						else if ((motor_cmd_t[0] == stop) &&
-								 (motor_cmd_t[1] == stop) &&
-								 (motor_cmd_t[2] == stop))
-						{
-							Massage_Motor_Set_All_Retract(0U);
-						}
+						motor_cmd_t[3] = 	ble_rx_buf[10];
+						motor_cmd_t[3] = 	motor_cmd_t[3]<<8;
+						motor_cmd_t[3] |= 	ble_rx_buf[11];
 						xQueueSendFromISR( motor_queue, &motor_cmd_t, NULL);
 					}
 				break;
@@ -269,7 +402,6 @@ void ble_control_Task(void* parameter)
 					xQueueSend(Set_Fan_Heat_Massage_Queue1, &set_fan_heat_massage_temp, 0);
 				break;
 				case MACHINE_LUMBAR:
-					Massage_Motor_Set_Lumbar(ble_rx_buf[4]);
 					set_fan_heat_massage_temp.msg_select = 1;
 					set_fan_heat_massage_temp.Massage_level = ble_rx_buf[4];
 					xQueueSend(Set_Fan_Heat_Massage_Queue1, &set_fan_heat_massage_temp, 0);
@@ -284,39 +416,73 @@ void ble_control_Task(void* parameter)
 					set_fan_heat_massage_temp.hot_level = ble_rx_buf[4];
 					xQueueSend(Set_Fan_Heat_Massage_Queue1, &set_fan_heat_massage_temp, 0);
 				break;
-				case MACHINE_BLE_REST:
-					CMD = MACHINE_BLE_REST;
-                    xQueueSend(remote_CMD_Queue, &CMD, 0);
-				break;
-				case MACHINE_BLE_DISCONNECT:
-					CMD = MACHINE_BLE_DISCONNECT;
-                    xQueueSend(remote_CMD_Queue, &CMD, 0);
-				break;
-				case MACHINE_UP_LIGHT:
-					CMD = MACHINE_UP_LIGHT;
-                    xQueueSend(remote_CMD_Queue, &CMD, 0);
-				break;
-				case MACHINE_DOWN_LIGHT:
-					CMD = MACHINE_DOWN_LIGHT;
-                    xQueueSend(remote_CMD_Queue, &CMD, 0);
-				break;
-				case MACHINE_UP_SHAKE:
-					CMD = MACHINE_UP_SHAKE;
-                    xQueueSend(remote_CMD_Queue, &CMD, 0);
-				break;
-				case MACHINE_DOWN_SHAKE:
-					CMD = MACHINE_DOWN_SHAKE;
-                    xQueueSend(remote_CMD_Queue, &CMD, 0);
-				break;
-				case MACHINE_UP_VOL:
-					CMD = MACHINE_UP_VOL;
-                    xQueueSend(remote_CMD_Queue, &CMD, 0);
-				break;
-				case MACHINE_DOWN_VOL:
-					CMD = MACHINE_DOWN_VOL;
-                    xQueueSend(remote_CMD_Queue, &CMD, 0);
-				break;
-			}          
+                case MACHINE_AUDIO:
+                    if(ble_rx_buf[3] >= 11)
+                    {
+                        MachineAudioHandle(&ble_rx_buf[4], 0);
+                    }
+                break;
+                case MACHINE_LIGHT:
+                    if(ble_rx_buf[3] >= 10)
+                    {
+                        MachineLightHandle(&ble_rx_buf[4], 0);
+                    }
+                    else
+                    {
+                        Master485_QueueLight(REMOTE485_LIGHT_POWER_SET, 0);
+                    }
+                break;
+                case MACHINE_SETTING:
+                    if(ble_rx_buf[3] >= 7)
+                    {
+                        MachineSettingHandle(&ble_rx_buf[4], ble_rx_buf[3] - 5);
+                    }
+                break;
+                case MACHINE_BT:
+                    if(ble_rx_buf[3] >= 9)
+                    {
+                        MachineBtHandle(&ble_rx_buf[4], 0);
+                    }
+                break;
+                case MACHINE_BLE_REST:
+                    Master485_QueueAudio(REMOTE485_AUDIO_AURACAST_TOGGLE, 0);
+                break;
+                case MACHINE_BLE_DISCONNECT:
+                    Master485_QueueAudio(REMOTE485_AUDIO_BLE_DISABLE, 0);
+                break;
+                case MACHINE_UP_LIGHT:
+                    if(Master485_StateReady())
+                    {
+                        uint8_t color = (g_master485_state.light_color >= 8) ? 1 : (uint8_t)(g_master485_state.light_color + 1);
+                        Master485_QueueLight(REMOTE485_LIGHT_COLOR_SET, color);
+                    }
+                break;
+                case MACHINE_DOWN_LIGHT:
+                    if(Master485_StateReady())
+                    {
+                        uint8_t color = (g_master485_state.light_color <= 1) ? 8 : (uint8_t)(g_master485_state.light_color - 1);
+                        Master485_QueueLight(REMOTE485_LIGHT_COLOR_SET, color);
+                    }
+                break;
+                case MACHINE_UP_SHAKE:
+                    if(Master485_StateReady())
+                    {
+                        Master485_QueueAudio(REMOTE485_AUDIO_VIBRATE_SET, (g_master485_state.vibrate >= 95) ? 100 : (uint8_t)(g_master485_state.vibrate + 5));
+                    }
+                break;
+                case MACHINE_DOWN_SHAKE:
+                    if(Master485_StateReady())
+                    {
+                        Master485_QueueAudio(REMOTE485_AUDIO_VIBRATE_SET, (g_master485_state.vibrate < 5) ? 0 : (uint8_t)(g_master485_state.vibrate - 5));
+                    }
+                break;
+                case MACHINE_UP_VOL:
+                    Master485_QueueAudio(REMOTE485_AUDIO_VOLUME_UP, 0);
+                break;
+                case MACHINE_DOWN_VOL:
+                    Master485_QueueAudio(REMOTE485_AUDIO_VOLUME_DOWN, 0);
+                break;
+            }
         }
 		if (xQueueReceive(cs_status_Queue, &notfiy_Fan_Heat_Massage_Data1, 0) == pdTRUE)//风机更新过来的状态，通过串口发给BLE跟新给手控器
 		{
@@ -331,5 +497,20 @@ void ble_control_Task(void* parameter)
 			ble_tx_buf[ble_tx_count] = check_sum(ble_tx_buf,ble_tx_count);
 			BLE_dma_send(ble_tx_buf,++ble_tx_count);
 		}
+        if (xQueueReceive(Master485_StateChanged_Queue, &master_state_changed, 0) == pdTRUE && g_master485_state.valid)
+        {
+            ble_tx_count = 0;
+            ble_tx_buf[ble_tx_count++] = 0x55;
+            ble_tx_buf[ble_tx_count++] = 0xAA;
+            ble_tx_buf[ble_tx_count++] = MACHINE_BT_STATUS;
+            ble_tx_buf[ble_tx_count++] = 9;
+            ble_tx_buf[ble_tx_count++] = g_master485_state.sound_power;
+            ble_tx_buf[ble_tx_count++] = g_master485_state.volume;
+            ble_tx_buf[ble_tx_count++] = g_master485_state.bt_state;
+            ble_tx_buf[ble_tx_count++] = g_master485_state.play_state;
+            ble_tx_buf[ble_tx_count] = check_sum(ble_tx_buf,ble_tx_count);
+            BLE_dma_send(ble_tx_buf,++ble_tx_count);
+        }
+        vTaskDelay(1);
     }
 }

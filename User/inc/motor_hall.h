@@ -5,12 +5,7 @@
 
 #define ENABLE_HALL 0
 
-#define MAX_MOTOR_NUM   3
-#define NORMAL_MOTOR_NUM  2U
-#if NORMAL_MOTOR_NUM > MAX_MOTOR_NUM
-#error "NORMAL_MOTOR_NUM must not exceed MAX_MOTOR_NUM"
-#endif
-
+#define MAX_MOTOR_NUM   4
 #define MAX_MOTOR_STEP  0XFFFF
 #define MIN_ERR         10
 #define MAX_TIMEROUT    100
@@ -82,8 +77,5 @@ extern void MotoInitTask(void *parameter);
 extern TaskHandle_t Motor_test_Task_Handle;
 void test_Task(void* parameter);
 void Motor_Task(void* parameter);
-void motor_push(uint16_t motor_id);
-void motor_pull(uint16_t motor_id);
-void motor_stop(uint16_t motor_id);
 
 #endif /* __MOTOR_HALL_H__ */

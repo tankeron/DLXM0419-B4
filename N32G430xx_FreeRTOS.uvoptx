@@ -225,6 +225,11 @@
           <WinNumber>1</WinNumber>
           <ItemText>spi_tx_buf</ItemText>
         </Ww>
+        <Ww>
+          <count>14</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>remote_rx_buf</ItemText>
+        </Ww>
       </WatchWindow1>
       <MemoryWindow1>
         <Mm>

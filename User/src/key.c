@@ -12,9 +12,9 @@
  *******************************************************/
  
 #include "key.h"
-#include "fan_heat_massage.h"
 #include "motor_hall.h"
 #include "ble_module.h"
+#include "fan_heat_massage.h"
 /*******************************************************
  *                  Macro Definitions
  *******************************************************/
@@ -81,7 +81,10 @@ void KeyInit(void)
 
 void KeyScanTask(void *pvParameters)
 {
+    TickType_t last_wake_time;
+
     KeyInit();
+    last_wake_time = xTaskGetTickCount();
 
     while (1)
     {
@@ -133,46 +136,54 @@ void KeyScanTask(void *pvParameters)
             }
             keys[i].last_level = current_level;
         }
-        vTaskDelay(SCAN_PERIOD_MS);
+        vTaskDelayUntil(&last_wake_time, pdMS_TO_TICKS(SCAN_PERIOD_MS));
     }
 }
 
 void KeyEventHandlerTask(void *pvParameters)
 {
-	uint16_t motor_cmd_t[MAX_MOTOR_NUM] = {0};
+	uint16_t motor_cmd_t[MAX_MOTOR_NUM];
+    Fan_Heat_Massage_Typedef lumbar_cmd = {0};
     KeyEventInfo_t key_event;
     while (1)
     {
-        if (xQueueReceive(keyEventQueue, &key_event, 0) == pdPASS)
+        if (xQueueReceive(keyEventQueue, &key_event, portMAX_DELAY) == pdPASS)
         {
             switch (key_event.event)
             {
             case KEY_EVENT_PRESS:
-				Massage_Motor_Set_All_Retract(1U);
-				if(xTimerIsTimerActive(xTimer_HeartBeatTimeout) == pdTRUE)//有心跳 home功能
-				{
-					motor_cmd_t[0] = 	pull;
-					motor_cmd_t[1] = 	pull;
-					xQueueSend( motor_queue, &motor_cmd_t, NULL);
-				}
-				else//无心跳，查找遥控器功能
-				{
-					motor_cmd_t[0] = 	pull;
-					motor_cmd_t[1] = 	pull;
-					xQueueSend( motor_queue, &motor_cmd_t, NULL);
-					xTaskNotify(xBleModeHandle, 0x55, eSetValueWithOverwrite);
-				}
                 break;
             case KEY_EVENT_LONG_PRESS:
-				
+                for(uint8_t i = 0; i < MAX_MOTOR_NUM; i++)
+                {
+                    motor_cmd_t[i] = pull;
+                }
+                xQueueSend(motor_queue, &motor_cmd_t, 0);
+
+                lumbar_cmd.msg_select = 1;
+                lumbar_cmd.Massage_level = 0x02;
+                xQueueSend(Set_Fan_Heat_Massage_Queue1, &lumbar_cmd, 0);
+                lumbar_cmd.msg_select = 3;
+                lumbar_cmd.fan_level = 0x00;
+                xQueueSend(Set_Fan_Heat_Massage_Queue1, &lumbar_cmd, 0);
+
+                lumbar_cmd.msg_select = 4;
+                lumbar_cmd.hot_level = 0x00;
+                xQueueSend(Set_Fan_Heat_Massage_Queue1, &lumbar_cmd, 0);
                 break;
             case KEY_EVENT_RELEASE_SHORT:
+                xTaskNotify(xBleModeHandle, 0x55, eSetValueWithOverwrite);
+                break;
             case KEY_EVENT_RELEASE_LONG:
-				Massage_Motor_Set_All_Retract(0U);
-				motor_cmd_t[0] = 	stop;
-				motor_cmd_t[1] = 	stop;
-//				motor_cmd_t[2] = 	stop;
-				xQueueSend( motor_queue, &motor_cmd_t, NULL);
+                for(uint8_t i = 0; i < MAX_MOTOR_NUM; i++)
+                {
+                    motor_cmd_t[i] = stop;
+                }
+                xQueueSend(motor_queue, &motor_cmd_t, 0);
+
+                lumbar_cmd.msg_select = 1;
+                lumbar_cmd.Massage_level = 0x00;
+                xQueueSend(Set_Fan_Heat_Massage_Queue1, &lumbar_cmd, 0);
                 break;
             default:
                 break;

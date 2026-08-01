@@ -1,9 +1,8 @@
 //-----------------------------------------------------------------------------/
-//文件名	称:DLXM-0376
-//描	述：顾家入仓式控制盒MCU程序(从机程序 转发命令 不带蓝牙音响)
-//配置参数:	三电机，通风，按摩，加热 ，音箱，灯带控制
+//文件名	称:DLXM-0419
+//描	述：B4右位从机：本地座椅控制，485转发共享音响和灯带
+//配置参数:	双电机，通风，按摩，加热 ，音箱，灯带控制
 //			与主蓝牙芯片串口通讯，
-//			按摩时顶腰推杆和气囊按摩联动
 //修改记录：
 //-----------------------------------------------------------------------------/
 #include "main.h"
@@ -12,10 +11,31 @@
 #include "remote_control.h"
 #include "fan_heat_massage.h"
 #include "key.h"
-#include "sound_box.h"
-#include "bsp_spi.h"
 
 ErrorStatus HSIStartUpStatus;
+volatile uint32_t FreeRTOSFaultCode = 0U;
+volatile TaskHandle_t FreeRTOSFaultTaskHandle = NULL;
+volatile const char *FreeRTOSFaultTaskName = NULL;
+
+void vApplicationMallocFailedHook(void)
+{
+    FreeRTOSFaultCode = 1U;
+    taskDISABLE_INTERRUPTS();
+    while(1)
+    {
+    }
+}
+
+void vApplicationStackOverflowHook(TaskHandle_t xTask, char *pcTaskName)
+{
+    FreeRTOSFaultTaskName = pcTaskName;
+    FreeRTOSFaultCode = 2U;
+    FreeRTOSFaultTaskHandle = xTask;
+    taskDISABLE_INTERRUPTS();
+    while(1)
+    {
+    }
+}
 
 void system_clock_init(void)
 {
@@ -73,21 +93,15 @@ int main(void)
 	taskENTER_CRITICAL();	
 
 	motor_queue = xQueueCreate((UBaseType_t)30, (UBaseType_t)(MAX_MOTOR_NUM*2));
-	RGB_SPI_Send_Queue = xQueueCreate((UBaseType_t)10, (UBaseType_t)sizeof(rgb_sys_t));
-	RGB_Cmd_Queue = xQueueCreate((UBaseType_t)20, (UBaseType_t)sizeof(uint8_t));
-	lvdong_Queue  = xQueueCreate((UBaseType_t)1, (UBaseType_t)sizeof(uint8_t));
 	Set_Fan_Heat_Massage_Queue1 = xQueueCreate((UBaseType_t)10, sizeof(Fan_Heat_Massage_Typedef));
 	Get_Fan_Heat_Massage_Queue1 = xQueueCreate((UBaseType_t)10, sizeof(Fan_Heat_Massage_Typedef));
 	ble_rx_queue = xQueueCreate((UBaseType_t)10, (UBaseType_t)BLE_MAX_BUF_LEN);
 	ble_mac_queue = xQueueCreate((UBaseType_t)10, (UBaseType_t)6);
+	Remote485_Rx_Queue = xQueueCreate((UBaseType_t)8, sizeof(Remote485_Frame_Typedef));
+	Master485_Command_Queue = xQueueCreate((UBaseType_t)32, sizeof(Remote485_Command_Typedef));
+	Master485_StateChanged_Queue = xQueueCreate((UBaseType_t)1, sizeof(uint8_t));
 	keyEventQueue = xQueueCreate(10, sizeof(KeyEventInfo_t));
 	cs_status_Queue = xQueueCreate(10, sizeof(Fan_Heat_Massage_Typedef));
-	remote_CMD_Queue = xQueueCreate((UBaseType_t)1, (UBaseType_t)sizeof(uint8_t));
-	Sound_Box_CMD_Queue = xQueueCreate((UBaseType_t)1, (UBaseType_t)sizeof(uint8_t));
-	Sound_Box_Reply_Queue = xQueueCreate((UBaseType_t)5, (UBaseType_t)sizeof(Sound_CMD_Typedef));
-//	RGB_SPI_Send_Queue = xQueueCreate((UBaseType_t)10, (UBaseType_t)sizeof(rgb_sys_t));
-//	Sound_Box_CMD_Queue = xQueueCreate((UBaseType_t)5, (UBaseType_t)sizeof(Sound_CMD_Typedef));
-//	Sound_Box_Reply_Queue = xQueueCreate((UBaseType_t)5, (UBaseType_t)sizeof(Sound_CMD_Typedef));
 	
 	xTimer_UsartTimeout = xTimerCreate(
        					"SingleShotTimer",         
@@ -104,25 +118,7 @@ int main(void)
        					0,                          
        					vDummyCallback);
 	xTimerStop(xTimer_HeartBeatTimeout, 0);
-	
-	xTimer_UsartSoundTimeout = xTimerCreate(
-      					"SingleShotTimer",         
-      					pdMS_TO_TICKS(5),       
-      					pdFALSE,                   
-      					(void*	)4,                          
-      					UsartSoundTimeoutCallback);
-	xTimerStop(xTimer_UsartSoundTimeout, 0);
-	
-	xTimer_RGBTimeout = xTimerCreate(
-      					"xTimer_RGBTimeout",         
-      					14400000,       
-      					pdFALSE,                   
-      					(void*	)5,                          
-      					rgb_auto_off_callback);
-	xTimerStop(xTimer_RGBTimeout, 0);
-	
-
-	xReturn = xTaskCreate((TaskFunction_t)ble_control_Task,
+xReturn = xTaskCreate((TaskFunction_t)ble_control_Task,
 						  (const char *)"ble_control_Task",
 						  (uint16_t)128,						
 						  (void *)NULL,						
@@ -137,16 +133,7 @@ int main(void)
 						  (UBaseType_t)1,						
 						  NULL);
 	if (pdPASS != xReturn) return -1;
-						  
-	xReturn = xTaskCreate((TaskFunction_t)bsp_spi_Task, 
-						  (const char *)"bsp_spi_Task",
-						  (uint16_t)64,						  
-						  (void *)NULL,						 
-						  (UBaseType_t)1,						  
-						  (TaskHandle_t *)rgb_spi_Handle);	
-	if (pdPASS != xReturn) return -1;
-
-	xReturn = xTaskCreate((TaskFunction_t)MotoInitTask,
+xReturn = xTaskCreate((TaskFunction_t)MotoInitTask,
 						  (const char *)"moto_init_Task",
 						  (uint16_t)128,						
 						  (void *)NULL,						
@@ -161,42 +148,17 @@ int main(void)
 						  (UBaseType_t)1,						
 						  NULL);
 	if (pdPASS != xReturn) return -1;
-
-	xReturn = xTaskCreate((TaskFunction_t)Massage_Motor_Task,
-						  (const char *)"massage_motor_Task",
-						  (uint16_t)128,
-						  (void *)NULL,
-						  (UBaseType_t)1,
-						  &Massage_Motor_Task_Handle);
-	if (pdPASS != xReturn) return -1;
-						  
-	xReturn = xTaskCreate((TaskFunction_t)Sound_Box_Task, 
-						  (const char *)"Sound_Box_Task",
-						  (uint16_t)64,						  
-						  (void *)NULL,						 
-						  (UBaseType_t)1,						  
-						  NULL);
-	if (pdPASS != xReturn) return -1;
-
-	xReturn = xTaskCreate((TaskFunction_t)Sound_Box_Config_Task, 
-						  (const char *)"Sound_Box_Config_Task",
-						  (uint16_t)64,						  
-						  (void *)NULL,						 
-						  (UBaseType_t)1,						  
-						  NULL);
-	if (pdPASS != xReturn) return -1;
-						  
-	xReturn = xTaskCreate((TaskFunction_t)KeyScanTask,
+xReturn = xTaskCreate((TaskFunction_t)KeyScanTask,
 						  (const char *)"KeyScanTask",
-						  (uint16_t)64,						
+						  (uint16_t)96,
 						  (void *)NULL,						
-						  (UBaseType_t)1,						
+						  (UBaseType_t)2,						
 						  NULL);
 	if (pdPASS != xReturn) return -1;
 						  
 	xReturn = xTaskCreate((TaskFunction_t)KeyEventHandlerTask,
 						  (const char *)"KeyEventHandlerTask",
-						  (uint16_t)64,						
+						  (uint16_t)96,
 						  (void *)NULL,						
 						  (UBaseType_t)1,						
 						  NULL);
